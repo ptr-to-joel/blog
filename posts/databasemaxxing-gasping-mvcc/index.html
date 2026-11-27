@@ -19,13 +19,13 @@
 
     
         
-            <meta property="og:description" content="The core idea behind MVCC is to allow readers and writers to operate concurrently without unnecessarily blocking each other, which is achieved by versioning rows. Readers can see a..." />
+            <meta property="og:description" content="One of the great aspects of MVCC is allowing readers and writers to operate concurrently without unnecessarily blocking each other, which is achieved by versioning rows. Readers can see a..." />
         
     
 
     
         
-            <meta name="description" content="The core idea behind MVCC is to allow readers and writers to operate concurrently without unnecessarily blocking each other, which is achieved by versioning rows. Readers can see a..." />
+            <meta name="description" content="One of the great aspects of MVCC is allowing readers and writers to operate concurrently without unnecessarily blocking each other, which is achieved by versioning rows. Readers can see a..." />
         
     
 
@@ -110,51 +110,51 @@
         
 
         <section class="body">
-            <p>The core idea behind MVCC is to allow readers and writers to operate concurrently without unnecessarily blocking each other, which is achieved by versioning rows. Readers can see a consistent snapshot of the data whilst writers create new versions of it, avoiding the need to block and wait. If you have used SQLite, you'll know that it's single writer, whereas Turso in its re-write of SQLite has supporting MVCC as a goal.</p>
-<p>Isolation levels in MVCC are particularly fascinating due to a "mix 'n' max" approach you could take with them based on your business problems. Postgres for example defaults to read committed as its base isolation level unless explicitly specified. I was although surprised Postgres doesn't have READ UNCOMMITTED due to the pain of implementing it which is totally understandable.</p>
+            <p>One of the great aspects of MVCC is allowing readers and writers to operate concurrently without unnecessarily blocking each other, which is achieved by versioning rows. Readers can see a consistent snapshot of the data whilst writers create new versions of it, generally avoiding the need for readers and writers to block each other.</p>
+<p>Isolation levels in MVCC are particularly fascinating due to a "mix 'n' max" approach you could take with them based on your business problems. Postgres, for example, defaults to READ COMMITTED as its base isolation level unless explicitly specified.</p>
 <h1 id="isolation-levels">Isolation levels</h1>
 <ul>
 <li>READ UNCOMMITTED -&gt; allows reading uncommitted changes made by another transaction</li>
 <li>READ COMMITTED -&gt; only allows committed changes to be read. Subsequent statements within the same transaction can see changes committed by other transactions</li>
-<li>REPEATABLE READ -&gt; re-reading rows gives the same view within the transaction even if another transaction modified it</li>
+<li>REPEATABLE READ -&gt; all queries within the transaction operate against the same snapshot, so changes committed by other transactions after that snapshot was established aren't visible</li>
 <li>SERIALIZABLE -&gt; guarantees that the outcome of concurrently executing transactions is equivalent to some serial execution of those transactions</li>
 </ul>
-<p>What's interesting about READ COMMITTED is that it's totally a reasonable default since not many applications would care for a lot of the 'problems' that it can't save you from such as inconsistent snapshots across concurrently running transactions, thus it exposes a lot more performance than the REPEATABLE READ and SERIALISABLE levels.</p>
-<p>Good defaults in production would be a must and tuned to your own needs, especially around lock timeouts. I haven't looked but I bet there's some good reads on how to measure this.</p>
-<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/lock-stalling.png" alt="" /></p>
-<p>With defaults two competing transactions looking to update the same row will have lock contention, resulting in one winning and doing its work whilst the other halts once its update command was submitted and must wait for the row lock to be acquirable.</p>
-<p>An interesting note here that I learnt from Postgres is that once the transaction can do its update, Postgres will re-check the predicate(s) to ensure that they aren't violated</p>
-<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/stalling.png" alt="" /></p>
-<p>Now let's say we have some lock timeouts configured based on our requirements, this is where things get interesting and what you'd want to pay special attention to.</p>
-<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/locks.png" alt="" /></p>
-<p>row lock -&gt; timeout if it can't be acquired in time</p>
-<p>idle txn lock -&gt; timeout if there is no movement in the txn</p>
-<p>deadlock -&gt; someone is timed out and loses allowing another to continue</p>
-<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/deadlocks.png" alt="" /></p>
-<p>The idle transaction lock is perhaps the most critical one (I think, I could be wrong) to grasp for your application because this is going to be what occurs when during a transaction the database must wait for something your application is doing e.g. making an API call to something that's taking longer than expected and COULD ALSO timeout</p>
-<p>The other two locks are purely focused on how the database handles its own lock contention across competing transactions, which is also something that can occur at any isolation level (especially the deadlock one!!!!!!).</p>
-<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/skew.png" alt="" /></p>
-<p>Read skew and write skew are another two cool problems that aren't exactly the fault of the database and require careful consideration around what you're doing with N row updates that could concurrently occur.</p>
+<p>Note: implementations of isolation levels may vary across databases. For example, Postgres doesn't provide a READ UNCOMMITTED implementation and treats it as READ COMMITTED instead.</p>
+<p>Everything I've written here is from the heart so if anything is wrong, please do correct me! I'll also be using Postgres as the example too.</p>
+<p>What's interesting about READ COMMITTED to me is that it's a reasonable default. Some applications may not be affected by anomalies such as read skew or phantom reads. READ COMMITTED can offer greater concurrency and avoid some of the overhead associated with stronger isolation guarantees depending on the workload.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/txn-b-waiting.jpg" alt="Txn B waiting on Txn A" /></p>
+<p><em>Txn B waiting on Txn A</em></p>
+<p>Two competing transactions looking to update the same row will have lock contention, resulting in one winning and doing its work whilst the other halts once its update command was submitted, and must wait until it can proceed.</p>
+<p>An interesting detail here that I learnt from Postgres is that once the waiting transaction can proceed, Postgres re-evaluates the WHERE condition against the updated row version. If the row no longer satisfies the condition, the update won't affect it.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/predicate-failing.jpg" alt="Right side transaction fails to update due to predicate failing" /></p>
+<p><em>Right side transaction fails to update due to predicate failing</em></p>
+<p>Now let's say we have some timeouts configured based on our requirements, this is where things get interesting and what you'd want to pay special attention to.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/lock-timeouts.png" alt="" /></p>
+<p>lock_timeout -&gt; Aborts a statement if it waits too long</p>
+<p>idle_in_transaction_session_timeout -&gt; Terminates sessions that remain idle within an open transaction for too long</p>
+<p>deadlock_timeout -&gt; Determines how long Postgres waits before checking for a deadlock when a transaction is blocked. If detected, one of the transactions will be aborted to break it</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/deadlock-example.jpg" alt="deadlock example" /></p>
+<p><em>deadlock example</em></p>
+<p>The idle transaction timeout is important to understand because during a transaction, the database will be waiting for something your application is doing e.g. making an API call to something that's taking longer than expected and could also timeout. Therefore, it's protecting the database as a safety net against application behaviour.</p>
+<p>lock_timeout limits how long a statement can wait to acquire a lock, whilst deadlock_timeout determines when Postgres checks whether blocked transactions have formed a deadlock.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/read-write-skew.jpg" alt="" /></p>
+<p>Read skew and write skew are another two cool problems since they're anomalies that come from the interaction between transaction isolation and application behaviour.</p>
 <ul>
-<li>Read skew: a transaction observes data from inconsistent points in time, potentially seeing a combination of values that never existed together in a consistent database state</li>
-<li>Write skew: two concurrent transactions independently make valid decisions based on their snapshots, but their combined writes violate a business constraint</li>
+<li><strong>Read skew</strong>: a transaction observes data from inconsistent points in time, potentially seeing a combination of values that never existed together in a consistent database state</li>
+<li><strong>Write skew</strong>: two concurrent transactions independently make valid decisions based on their snapshots, but their combined writes violate a business constraint</li>
 </ul>
-<p>If we think about what is going on with read skew, we're doing a SELECT (no exclusive lock on the rows) and then making our changes. The time between Txn A and Txn B's reads and the first write by Txn A can create an inconsistent view of the data from Txn B's perspective.</p>
-<p>This is where you'd want to start bumping up the isolation level to REPEATABLE READ so that Txn B has a consistent snapshot regardless of when Txn A commits. It's perfectly reasonable to only set the isolation level for your transactions only that may be impacted by read skew.</p>
-<p>Write skew is unescapable since it's a business level problem (at heart) that the database can only save you from at the highest isolation level.  My example is very simple (A or B must be 1) and if anything, READ COMMITTED could theoretically stop it in a race condition sorta way if Txn A commits before Txn B's reads but I wouldn't gamble on that. REPEATABLE READ is going to be exposed, and SERIALISABLE will detect it through the dependency graph.</p>
-<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/readskew1.png" alt="" /></p>
-<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/readskew2.png" alt="" /></p>
-<p>As mentioned before, the database doesn't know why it wasn't able to commit (hence the hint message about possible success on retry) but it saves you by chance if a mistake was about to be made.</p>
+<p>This is where you'd consider bumping up the isolation level to REPEATABLE READ so that Txn B has a consistent snapshot regardless of when Txn A commits.</p>
+<p>To re-emphasise, READ COMMITTED allows successive statements within a transaction to observe different committed states, whereas REPEATABLE READ retains the same snapshot for the transaction's duration.</p>
+<p>Write skew involves application business constraints such that you will most likely need to lean on SERIALIZABLE, or database constraints if they can be added.</p>
+<p>Unlike read skew, where REPEATABLE READ maintains a consistent snapshot for the transaction's lifetime, it doesn't prevent two transactions from independently updating different rows in ways that collectively violate a business constraint.</p>
+<p>My example is very simple (A or B must be 1, both cannot be 0). READ COMMITTED could theoretically prevent this particular outcome if the execution order happened to line up, with Txn A committing before Txn B takes its snapshot, but I wouldn't gamble on that.</p>
+<p>REPEATABLE READ isn't going to be good enough in this case. SERIALIZABLE uses serialisable snapshot isolation (SSI) to track read/write dependencies and detect dangerous dependency structures that could result in a non-serialisable execution.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/write-skew-read-committed.jpg" alt="Write skew in &#39;Read Committed&#39;" /></p>
+<p><em>Write skew in 'Read Committed'</em></p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/write-skew-serialisable.jpg" alt="Write skew avoided in &#39;Serialisable&#39;" /></p>
+<p><em>Write skew avoided in 'Serialisable'</em></p>
+<p>The database doesn't understand the business constraint itself, but it can detect dangerous concurrent read/write dependencies that could result in a non-serialisable execution. Postgres aborts one of the transactions to preserve serialisability, allowing the application to retry the entire transaction if appropriate.</p>
 <p>There's a lot more that I haven't mentioned here (e.g. phantoms) but these are all good to know.</p>
-<h1 id="postgres-specific-write-amplification">Postgres Specific - Write Amplification</h1>
-<p>To round this out, write amplification is an anomaly that is database dependent, and in the case of Postgres, it's a problem that has hurt companies at the highest level of scale.</p>
-<p>To better understand, it helps to know that tuples in Postgres are stored differently to e.g. SQLite's management of them. Postgres tuples are retrieved via their ctid whereas SQLite (generally) uses a row id (I think MySQL's InnoDB does the same, but I haven't researched much on MySQL).</p>
-<ul>
-<li>ctid -&gt; direct access to the tuple (main table and indexes)</li>
-<li>rowid -&gt; indexes must traverse main table to find the location of the tuple</li>
-</ul>
-<p>Because of MVCC, Postgres will create a whole new tuple that is the latest version, which everything that held the (now previous) ctid must be updated to point at the new ctid. SQLite on the other hand doesn't have this problem since the indexes are pointing at the rowid value which is stable (hence the tradeoff of needing to traverse the main table for the tuple location).</p>
-<p>So now imagine you're in a situation where you have a table with 50 indexes, that means every update of an existing tuple is going to cause 50 indexes to update their reference vs SQLite only doing 1 (the main table). This is where the amplification occurs and whilst it's not an MVCC specific problem, it's an indirect consequence of how Postgres deals with tuples in relation to MVCC.</p>
 
         </section>
 

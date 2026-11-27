@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    
+
+    
+        <title>
+             Databasemaxxing: HOT or Not
+            
+        </title>
+
+        
+            <meta property="og:title" content="Databasemaxxing: HOT or Not" />
+        
+    
+
+    
+        
+            <meta property="og:description" content="After delving into MVCC and the logical locks, we&#x27;ll go a bit deeper into the page management side to wrap up." />
+        
+    
+
+    
+        
+            <meta name="description" content="After delving into MVCC and the logical locks, we&#x27;ll go a bit deeper into the page management side to wrap up." />
+        
+    
+
+    
+         <link rel="icon" type="image/png" href=&#x2F;icon&#x2F;favicon.png />
+    
+
+    
+
+    
+        <!-- Global site tag (gtag.js) - Google Analytics -->
+        <script async src="https://www.googletagmanager.com/gtag/js?id=XXXX-XXXXX"></script>
+        <script>
+            window.dataLayer = window.dataLayer || [];
+            function gtag(){dataLayer.push(arguments);}
+            gtag('js', new Date());
+
+            gtag('config', 'XXXX-XXXXX');
+        </script>
+    
+
+    
+    
+        <script src=https://ptrtojoel.dev/js/feather.min.js></script>
+    
+
+
+    
+        <link href=https://ptrtojoel.dev/css/fonts.css rel="stylesheet" />
+    
+
+    <link rel="stylesheet" type="text/css" media="screen" href=https://ptrtojoel.dev/css/main.css />
+
+    
+
+    
+
+
+    
+
+
+</head>
+
+
+<body>
+    <div class="content">
+        <header>
+    <div class="main" id="main_title">
+        <a href=https:&#x2F;&#x2F;ptrtojoel.dev></a>
+    </div>
+
+    <nav>
+        
+            <a href=&#x2F;>Home</a>
+        
+            <a href=&#x2F;posts>Posts</a>
+        
+            <a href=&#x2F;tags>Tags</a>
+        
+
+        
+
+        
+    </nav>
+</header>
+
+
+        
+    
+<main>
+    <article>
+        <div class="title">
+            <h1 class="title">Databasemaxxing: HOT or Not</h1>
+            <div class="meta">
+                
+                on  2026-11-17
+
+                
+            </div>
+        </div>
+
+        
+
+        <section class="body">
+            <p>This writeup follows up on:</p>
+<ul>
+<li><a href="https://x.com/ptr_to_joel/status/2119051139559854274">https://x.com/ptr_to_joel/status/2119051139559854274</a></li>
+<li><a href="https://x.com/ptr_to_joel/status/2120127485908324836">https://x.com/ptr_to_joel/status/2120127485908324836</a></li>
+</ul>
+<p>After delving into MVCC and the logical locks, we'll go a bit deeper into the page management side to wrap up.</p>
+<p>Postgres uses a heap table storage structure. Tables are stored as a collection of fixed-size pages, with each page capable of holding multiple tuples (rows). This means that rows aren't necessarily stored on the same page. For example, searching for rows with IDs 1 and 2 could find both on page X, or find them on separate pages X and Y.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-hot-or-not/page-slots.jpg" alt="id &#39;1&#39; on page 1 slot 1 and id 2&#39; on page 0 slot 2" /></p>
+<p><em>id '1' on page 1 slot 1 and id 2' on page 0 slot 2</em></p>
+<p>Postgres uses what's called a 'TID' (Tuple Identifier) and a 'CTID' (Current Tuple Id). TID is Postgres' physical tuple-location identifier, consisting of a page # and a slot #. CTID is the system column that exposes the TID of a specific tuple version in a table. If you followed the previous MVCC article, this is how transactions may see different versions of the same row due to multiple versions of a given row. The cool thing here is that this means indexes can avoid an extra logical lookup that another database may have to do.</p>
+<h3 id="write-amplification">Write Amplification</h3>
+<p>This is where the main concern of Postgres' tradeoff kicks in. Under MVCC, an update to a row will generate a new version of that row, so now we have row X with versions A and B. A table with indexes will need to account for the new CTID, introducing overhead with keeping an index synchronised.</p>
+<p>Note: Indexes don't get modified in-place but store an additional entry referencing the new CTID.</p>
+<p>Because Postgres has incredibly smart people behind it, an optimisation technique was created specifically for this: HOT (Heap Only Tuples).</p>
+<p>Under HOT, indexes *may* avoid having to be synchronised under the following primary conditions:</p>
+<ul>
+<li>The update doesn't modify any columns referenced by the table's indexes</li>
+<li>The current page that the tuple lives on has enough space for its new version</li>
+</ul>
+<p>So, what does that mean exactly? It means this:</p>
+<p>If the new version can co-exist on the same page, indexes can continue referencing the original tuple, and Postgres can follow the HOT chain to locate the appropriate visible version.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-hot-or-not/hot-chain.jpg" alt="Updates to non-indexed column generated HOTs with index still pointing to Page 0 Slot 1" /></p>
+<p><em>Updates to non-indexed column generated HOTs with index still pointing to Page 0 Slot 1</em></p>
+<p>You'll notice in the above that 't_ctid' for (0, 1) has the value (0, 2) (the next updated version) which also has (0, 3) to point to the next version. This is how the HOT chain forms when multiple versions of the same tuple exist on the same page. The index continues referencing the original tuple, and Postgres follows the HOT chain to locate the appropriate visible version.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-hot-or-not/index-scan-hot-chain.png" alt="Index scan -&gt; locate original tuple -&gt; follow HOT chain -&gt; determine visible tuple" /></p>
+<p><em>Index scan -&gt; locate original tuple -&gt; follow HOT chain -&gt; determine visible tuple</em></p>
+<p>With lots of updates, it's possible for intermediate versions of a tuple to be 'pruned' outside of VACUUM runs. During pruning, the original slot / line pointer can become a 'redirect' line pointer. Instead of pointing to the original tuple, it redirects to the oldest surviving tuple in the HOT chain.</p>
+<p>Once the tuple has a non-HOT update performed, the index holds entries to the newest CTID and the old ones until it's been safely determined that clean up can be done once they're no longer needed.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-hot-or-not/no-page-space.jpg" alt="Updating non-indexed column could&#39;ve performed HOT but there was no space left on the page" /></p>
+<p><em>Updating non-indexed column could've performed HOT but there was no space left on the page</em></p>
+<p>This brings in the next point: how often will HOT occur? This is completely a 'it depends' situation that will be unique to you.</p>
+<p>For example, some cases where HOT may not apply are:</p>
+<ul>
+<li>If you have a table where the indexed columns are getting updated frequently over non-indexed columns</li>
+<li>Postgres struggles to find space on the same page</li>
+</ul>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-hot-or-not/indexed-column-update.jpg" alt="Updating the indexed column requires updating the index -&gt; can&#39;t perform HOT" /></p>
+<p><em>Updating the indexed column requires updating the index -&gt; can't perform HOT</em></p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-hot-or-not/page-full.jpg" alt="Not enough space on page 0 for HOT" /></p>
+<p><em>Not enough space on page 0 for HOT</em></p>
+<p>You can see how HOT is performing as well via pg_stat_user_tables</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-hot-or-not/hot-activity.jpg" alt="Running lots of updates to increase HOT activity" /></p>
+<p><em>Running lots of updates to increase HOT activity</em></p>
+<h3 id="the-fillfactor-theory">The Fillfactor Theory</h3>
+<p>Would you believe it that the amazing people that work on Postgres also had another helpful optimisation for you? Fillfactor!</p>
+<p>Fillfactor is a parameter on your tables to nudge Postgres "Hey try to leave x% space on pages that this table uses". For example, you want to have INSERTs up to 70% capacity and leave 30% for new tuple versions and other page activity. This is going to give updates a chance to have updated rows co-exist on the same page.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-hot-or-not/fillfactor.jpg" alt="Modified table with a lower fillfactor, resulting in INSERTs being distributed across multiple pages rather than being packed onto the same page" /></p>
+<p><em>Modified table with a lower fillfactor, resulting in INSERTs being distributed across multiple pages rather than being packed onto the same page</em></p>
+<p>Note: Postgres can't do this for TOAST tables.</p>
+
+        </section>
+
+        
+
+    </article>
+</main>
+
+
+
+        <footer>
+  <div style="display:flex">
+    
+        <a class="soc" href=https:&#x2F;&#x2F;twitter.com&#x2F;ptr_to_joel title=Twitter>
+            <i data-feather=twitter></i>
+        </a>
+    
+  </div>
+</footer>
+
+
+<script>
+    feather.replace();
+</script>
+
+
+    </div>
+</body>
+
+</html>

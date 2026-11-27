@@ -13,6 +13,9 @@
         <loc>https://ptrtojoel.dev/page/3/</loc>
     </url>
     <url>
+        <loc>https://ptrtojoel.dev/page/4/</loc>
+    </url>
+    <url>
         <loc>https://ptrtojoel.dev/posts/</loc>
     </url>
     <url>
@@ -20,8 +23,16 @@
         <lastmod>2025-02-15</lastmod>
     </url>
     <url>
+        <loc>https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/</loc>
+        <lastmod>2026-11-10</lastmod>
+    </url>
+    <url>
         <loc>https://ptrtojoel.dev/posts/databasemaxxing-gasping-mvcc/</loc>
         <lastmod>2026-11-07</lastmod>
+    </url>
+    <url>
+        <loc>https://ptrtojoel.dev/posts/databasemaxxing-hot-or-not/</loc>
+        <lastmod>2026-11-17</lastmod>
     </url>
     <url>
         <loc>https://ptrtojoel.dev/posts/design-patterns-are-temporary/</loc>

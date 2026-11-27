@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    
+
+    
+        <title>
+             Databasemaxxing: I GOT A HUNDRED CONNECTIONS A HUNDRED LOCKS (Now Postgres is Kill)
+            
+        </title>
+
+        
+            <meta property="og:title" content="Databasemaxxing: I GOT A HUNDRED CONNECTIONS A HUNDRED LOCKS (Now Postgres is Kill)" />
+        
+    
+
+    
+        
+            <meta property="og:description" content="This is a follow up to the MVCC article to go a little deeper on the different logical locks in Postgres and why knowing them can help discover problems that may pop up in production." />
+        
+    
+
+    
+        
+            <meta name="description" content="This is a follow up to the MVCC article to go a little deeper on the different logical locks in Postgres and why knowing them can help discover problems that may pop up in production." />
+        
+    
+
+    
+         <link rel="icon" type="image/png" href=&#x2F;icon&#x2F;favicon.png />
+    
+
+    
+
+    
+        <!-- Global site tag (gtag.js) - Google Analytics -->
+        <script async src="https://www.googletagmanager.com/gtag/js?id=XXXX-XXXXX"></script>
+        <script>
+            window.dataLayer = window.dataLayer || [];
+            function gtag(){dataLayer.push(arguments);}
+            gtag('js', new Date());
+
+            gtag('config', 'XXXX-XXXXX');
+        </script>
+    
+
+    
+    
+        <script src=https://ptrtojoel.dev/js/feather.min.js></script>
+    
+
+
+    
+        <link href=https://ptrtojoel.dev/css/fonts.css rel="stylesheet" />
+    
+
+    <link rel="stylesheet" type="text/css" media="screen" href=https://ptrtojoel.dev/css/main.css />
+
+    
+
+    
+
+
+    
+
+
+</head>
+
+
+<body>
+    <div class="content">
+        <header>
+    <div class="main" id="main_title">
+        <a href=https:&#x2F;&#x2F;ptrtojoel.dev></a>
+    </div>
+
+    <nav>
+        
+            <a href=&#x2F;>Home</a>
+        
+            <a href=&#x2F;posts>Posts</a>
+        
+            <a href=&#x2F;tags>Tags</a>
+        
+
+        
+
+        
+    </nav>
+</header>
+
+
+        
+    
+<main>
+    <article>
+        <div class="title">
+            <h1 class="title">Databasemaxxing: I GOT A HUNDRED CONNECTIONS A HUNDRED LOCKS (Now Postgres is Kill)</h1>
+            <div class="meta">
+                
+                on  2026-11-10
+
+                
+            </div>
+        </div>
+
+        
+
+        <section class="body">
+            <p><img src="https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/article-header.jpg" alt="Article cover image" /></p>
+<p>This is a follow up to the MVCC article to go a little deeper on the different logical locks in Postgres and why knowing them can help discover problems that may pop up in production.</p>
+<p>In the MVCC article (<a href="https://x.com/ptr_to_joel/status/2119051139559854274">https://x.com/ptr_to_joel/status/2119051139559854274</a>), I touched on some different timeouts you can set. Here, we'll go over the logical locks that Postgres uses for different use cases. There are other types of locks but I won't go over them here.</p>
+<p>Note: Deadlock detection was already covered in the MVCC article so for reference on how Postgres detects and resolves a deadlock you can read there too!</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/logical-locks.png" alt="the lox didn&#39;t need them in their verzuz with dipset" /></p>
+<p><em>the lox didn't need them in their verzuz with dipset</em></p>
+<p>These locks complement MVCC by coordinating concurrent operations when transactions need to modify or otherwise protect rows. Postgres implicitly acquires the appropriate locks for operations, so there's generally no need to explicitly request them unless you have a reason to want some desired behaviour (e.g. SELECT FOR UPDATE). I feel the best way of getting familiar is take an example query and follow along with what locks it may need.</p>
+<p>Let's start with some straightforward operations:</p>
+<ul>
+<li>SELECT -&gt; acquires the ACCESS SHARE table lock</li>
+<li>INSERT | UPDATE | DELETE -&gt; all acquire the ROW EXCLUSIVE table lock</li>
+</ul>
+<p>Compatibility between table locks is crucial for MVCC, so ACCESS SHARE and ROW EXCLUSIVE don't block each other. You can think of ROW EXCLUSIVE semantically meaning "I'm gonna go mutate something on this table". Even though the name is 'ROW EXCLUSIVE', this is <strong>not</strong> an exclusive table lock.</p>
+<p>ACCESS EXCLUSIVE is the only table-level lock that conflicts with ACCESS SHARE, meaning it's the only table-level lock that can directly prevent an ordinary SELECT from acquiring its required table lock.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/blocked-select.jpg" alt="Second select is blocked due to transaction performing a drop table and has not yet committed" /></p>
+<p><em>Second select is blocked due to transaction performing a drop table and has not yet committed</em></p>
+<ul>
+<li>UPDATE -&gt; acquires FOR NO KEY UPDATE or FOR UPDATE row lock (depending on what is getting modified)</li>
+<li>DELETE -&gt; acquires FOR UPDATE row lock</li>
+</ul>
+<p>Note: With UPDATEs, FOR UPDATE is acquired when modifying columns that have a qualifying unique index on them that can be used in a foreign key (currently Postgres doesn't apply this for partial/expressional indexes)</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/for-no-key-update.jpg" alt="Left txn performs a FOR NO KEY UPDATE successfully whilst right txn holds the FOR KEY SHARE lock on the row" /></p>
+<p><em>Left txn performs a FOR NO KEY UPDATE successfully whilst right txn holds the FOR KEY SHARE lock on the row</em></p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/blocked-for-update.jpg" alt="Left txn is blocked from performing its UPDATE due to requiring a FOR UPDATE lock as right txn acquired the FOR KEY SHARE lock first" /></p>
+<p><em>Left txn is blocked from performing its UPDATE due to requiring a FOR UPDATE lock as right txn acquired the FOR KEY SHARE lock first</em></p>
+<p>INSERT is an interesting case since there's no existing row, therefore logically you'd think two transactions could submit inserts to the same key in their open transaction.. but Postgres will detect this! Unique index enforcement must account for concurrent transactions independent of MVCC visibility!</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/double-insert-blocked.jpg" alt="Even under REPEATABLE READ Postgres detects the double INSERT and blocks the second transaction" /></p>
+<p><em>Even under REPEATABLE READ Postgres detects the double INSERT and blocks the second transaction</em></p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/double-insert-violation.jpg" alt="Once the winning transaction commits, the other will detect that a constraint was violated" /></p>
+<p><em>Once the winning transaction commits, the other will detect that a constraint was violated</em></p>
+<p>Going back to the first example from the MVCC article, two transactions looking to update the same row will be competing to acquire the row lock, which is held until COMMIT, therefore allowing the following transaction to acquire the row lock and perform its UPDATE.</p>
+<p>Note: Transactions will generally hold their locks until they've completed.. BUT if locks are acquired after a savepoint and the transaction rolled back to the savepoint, the locks are released immediately.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/savepoint-rollback-unblocks.jpg" alt="Left side rolled back to savepoint before UPDATE which allowed right side to acquire the lock and be unblocked" /></p>
+<p><em>Left side rolled back to savepoint before UPDATE which allowed right side to acquire the lock and be unblocked</em></p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/savepoint-rollback-blocked.jpg" alt="UPDATE performed before the rollback to the savepoint is still valid with the lock held meaning the right txn is still blocked" /></p>
+<p><em>UPDATE performed before the rollback to the savepoint is still valid with the lock held meaning the right txn is still blocked</em></p>
+<p>The main thing to take away here is that an application performing a transaction that acquires the ACCESS EXCLUSIVE table lock could take down production.</p>
+<p>Scenario: application opens transaction -&gt; acquires ACCESS EXCLUSIVE table lock -&gt; application enters an unhandled state -&gt; transaction is left open -&gt; subsequent operations requiring access to the table are blocked until the transaction finishes and releases its lock</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/access-exclusive-scenario.jpg" alt="Simulated example" /></p>
+<p><em>Simulated example</em></p>
+<p>Remembering back from the MVCC article, a transaction that's idle with no movement can be timed out if we set idle_in_transaction_session_timeout:</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-a-hundred-connections-a-hundred-locks/idle-timeout-unblocks.jpg" alt="App had its transaction timed out" /></p>
+<p><em>App had its transaction timed out</em></p>
+<p>Now our SELECT was unblocked and could progress!</p>
+<p>It's not enough to simply expect Postgres to take care of things itself, applications can also affect the health of the database. This is also besides the fact that if the database itself came crashing down, it would also be terrible if the order of execution of transactions that were part of crash recovery weren't replayed in a deterministic manner too.</p>
+<p>MVCC allows concurrency, locks coordinate conflicting operations, and poorly managed transactions can undermine that concurrency.</p>
+
+        </section>
+
+        
+
+    </article>
+</main>
+
+
+
+        <footer>
+  <div style="display:flex">
+    
+        <a class="soc" href=https:&#x2F;&#x2F;twitter.com&#x2F;ptr_to_joel title=Twitter>
+            <i data-feather=twitter></i>
+        </a>
+    
+  </div>
+</footer>
+
+
+<script>
+    feather.replace();
+</script>
+
+
+    </div>
+</body>
+
+</html>
