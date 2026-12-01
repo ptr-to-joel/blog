@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    
+
+    
+        <title>
+             Databasemaxxing: Saving.. Do Not Turn Off The Console
+            
+        </title>
+
+        
+            <meta property="og:title" content="Databasemaxxing: Saving.. Do Not Turn Off The Console" />
+        
+    
+
+    
+        
+            <meta property="og:description" content="Remember playing a game and saving would say &#x27;Saving.. do not turn off the console&#x27;, what would happen if the console did lose power during a save?" />
+        
+    
+
+    
+        
+            <meta name="description" content="Remember playing a game and saving would say &#x27;Saving.. do not turn off the console&#x27;, what would happen if the console did lose power during a save?" />
+        
+    
+
+    
+         <link rel="icon" type="image/png" href=&#x2F;icon&#x2F;favicon.png />
+    
+
+    
+
+    
+        <!-- Global site tag (gtag.js) - Google Analytics -->
+        <script async src="https://www.googletagmanager.com/gtag/js?id=XXXX-XXXXX"></script>
+        <script>
+            window.dataLayer = window.dataLayer || [];
+            function gtag(){dataLayer.push(arguments);}
+            gtag('js', new Date());
+
+            gtag('config', 'XXXX-XXXXX');
+        </script>
+    
+
+    
+    
+        <script src=https://ptrtojoel.dev/js/feather.min.js></script>
+    
+
+
+    
+        <link href=https://ptrtojoel.dev/css/fonts.css rel="stylesheet" />
+    
+
+    <link rel="stylesheet" type="text/css" media="screen" href=https://ptrtojoel.dev/css/main.css />
+
+    
+
+    
+
+
+    
+
+
+</head>
+
+
+<body>
+    <div class="content">
+        <header>
+    <div class="main" id="main_title">
+        <a href=https:&#x2F;&#x2F;ptrtojoel.dev></a>
+    </div>
+
+    <nav>
+        
+            <a href=&#x2F;>Home</a>
+        
+            <a href=&#x2F;posts>Posts</a>
+        
+            <a href=&#x2F;tags>Tags</a>
+        
+
+        
+
+        
+    </nav>
+</header>
+
+
+        
+    
+<main>
+    <article>
+        <div class="title">
+            <h1 class="title">Databasemaxxing: Saving.. Do Not Turn Off The Console</h1>
+            <div class="meta">
+                
+                on  2026-12-01
+
+                
+            </div>
+        </div>
+
+        
+
+        <section class="body">
+            <p><img src="https://ptrtojoel.dev/posts/databasemaxxing-saving-do-not-turn-off-the-console/postgres_turn_off.png" alt="Article cover image" /></p>
+<p>Remember playing a game and saving would say 'Saving.. do not turn off the console', what would happen if the console did lose power during a save? Databases are synonymous with durability, as it's expected that nothing bad will ever happen.</p>
+<p>A neat little concept known as 'Write Ahead Logging' was born and thus paving the way for a set of ways on how to achieve durability (and atomicity in ACID as well). Its purpose is to maintain information that can assist in crash recovery.</p>
+<p>How this plays out for different databases can differ since not all databases are using e.g. the same page size. The larger the page size, the higher chance of a page not fully writing out to disk before something unexpected happens which leaves the page in a half-way, corrupted state.</p>
+<p>From here I'll use Postgres as the example DBMS.</p>
+<p>There are 3 mechanisms that are good to know:</p>
+<ul>
+<li>WAL records -&gt; Describe changes that Postgres needs to replay during recovery</li>
+<li>Full-page writes -&gt; Protect against torn data-page writes</li>
+<li>Checkpoints -&gt; Establish a recovery starting point and coordinate flushing dirty pages</li>
+</ul>
+<p>WAL records are the details of the physical changes, not the sql statement being executed. It's critical that crash recovery can be deterministic, otherwise you could run into different results (e.g. two competing transactions). It's critical that they're successfully written to disk to be deemed durable, even if the corresponding data they reference wasn't (because it can be replayed!).</p>
+<p>Full-page writes are what will assist in recovering from torn writes. The best way to think of it is sometimes as you're interacting with Postgres, some of the statements may record to the log the additional information about the page given tuples exist on, so that it's a 'safe' point (though it's not storing 8kb as a record).</p>
+<p>Checkpoints are what help where to begin from on crash recovery. A side effect of its invocation is that dirty pages will be flushed to disk, so that anything existing before the checkpoint be deemed to exist in a durable state on disk.</p>
+<p>WAL records get assigned a log sequence number which corresponds to the deterministic ordering of operations.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-saving-do-not-turn-off-the-console/committed_transaction.png" alt="" />
+<em>WAL records captured before and after a transaction</em></p>
+<p>The LSN can also be used to mark pages when the last time they were touched. The cool thing about this, is that during recovery, if the LSN of a given record needs to touch a page that has a higher LSN, then it's skippable.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-saving-do-not-turn-off-the-console/page_lsn.png" alt="" />
+<em>INSERT modifies page 0 for 'wal_example' table and holds the same LSN as the corresponding 2nd WAL record in the list</em></p>
+<p>Something fascinating that also happens is not just capturing the data for a given operation, but also sometimes backing up the page that the operation touches. This 'Full Page Image' (FPI). You'll notice this when a page becomes dirty for the first time after a checkpoint. Although, FPI doesn't store 8kb (size of pages) in a single WAL record every time, but uses the page header metadata to track how much space is available. This is what protects against torn writes during recovery if a torn write is detected and the given page needs to go back to the latest consistent state.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-saving-do-not-turn-off-the-console/wal_inserts_fpi_compare.png" alt="" />
+<em>Two INSERTs with the first being a full page write and the second only describing its changes</em></p>
+<p>Remember the HOT tuple article (<a href="https://x.com/ptr_to_joel/status/2122806100882075762">https://x.com/ptr_to_joel/status/2122806100882075762</a>)? Well, just like seeing HOT updates in pages, guess what you can see in the WAL!</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-saving-do-not-turn-off-the-console/hot_and_non_hot_updates.png" alt="" />
+<em>WAL records for A HOT and non-HOT update</em></p>
+<p>Here's a simple crash recovery example. The expectation is that Postgres recovers to a healthy state on startup after processing the WAL from the latest checkpoint.</p>
+<p><img src="https://ptrtojoel.dev/posts/databasemaxxing-saving-do-not-turn-off-the-console/crash_recovery.png" alt="" />
+<em>Running INSERTS then crashing Postgres and checking the logs on startup</em></p>
+<p>From the startup logs you can see that the redo point was the LSN in the top right, and that during the crash recovery phase, it reached the end of the log (the 'invalid record length' line).</p>
+<p>The WAL also plays not just a critical part for protecting the database, those same records can be streamed to another source!</p>
+
+        </section>
+
+        
+
+    </article>
+</main>
+
+
+
+        <footer>
+  <div style="display:flex">
+    
+        <a class="soc" href=https:&#x2F;&#x2F;twitter.com&#x2F;ptr_to_joel title=Twitter>
+            <i data-feather=twitter></i>
+        </a>
+    
+  </div>
+</footer>
+
+
+<script>
+    feather.replace();
+</script>
+
+
+    </div>
+</body>
+
+</html>
